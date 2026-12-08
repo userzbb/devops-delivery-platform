@@ -27,4 +27,3 @@ kubeconfig
 .vscode/
 .DS_Store
 *.swp
-docs/

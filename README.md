@@ -49,6 +49,7 @@ make status      # 看 Pod / Service / Ingress
 ansible/            三节点初始化 + K3s（幂等）
 helm/voting-app/    vote / result / worker / redis / db / ingress
 argocd/             app-of-apps 与 Application
+docs/deploy.md      从三台空机器到可访问的部署步骤
 .gitlab-ci.yml      helm lint → trivy → 回写 imageTag
 docker-compose.yml  本地验证用（同名服务：redis / db）
 ```
