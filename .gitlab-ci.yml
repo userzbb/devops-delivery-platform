@@ -1,0 +1,71 @@
+stages:
+  - lint
+  - scan
+  - manifest
+
+# 说明：业务代码来自上游 example-voting-app，本流水线不构建业务镜像，
+# 只做「渲染校验 → 供应链扫描 → 回写 tag」，把发布权交给 Argo CD。
+
+variables:
+  HELM_CHART: helm/voting-app
+  VOTE_IMAGE: dockersamples/examplevotingapp_vote
+  RESULT_IMAGE: dockersamples/examplevotingapp_result
+  WORKER_IMAGE: dockersamples/examplevotingapp_worker
+
+helm-lint:
+  stage: lint
+  image:
+    name: alpine/helm:3.16.2
+    entrypoint: [""]
+  script:
+    - helm lint "$HELM_CHART"
+    - helm template voting "$HELM_CHART" --set imageTag="${CI_COMMIT_SHORT_SHA}" > /tmp/rendered.yaml
+    - test "$(grep -c '^kind:' /tmp/rendered.yaml)" -ge 10
+  artifacts:
+    paths: [/tmp/rendered.yaml]
+    expire_in: 1 hour
+
+trivy-scan:
+  stage: scan
+  image:
+    name: aquasec/trivy:0.57.0
+    entrypoint: [""]
+  needs: ["helm-lint"]
+  script:
+    # 扫上游镜像：业务代码不归我们维护，但供应链风险归我们兜底
+    - >-
+      trivy image --exit-code 1 --severity CRITICAL --ignore-unfixed
+      --scanners vuln --timeout 10m "$VOTE_IMAGE:$IMAGE_TAG"
+    - >-
+      trivy image --exit-code 1 --severity CRITICAL --ignore-unfixed
+      --scanners vuln --timeout 10m "$RESULT_IMAGE:$IMAGE_TAG"
+    - >-
+      trivy image --exit-code 1 --severity CRITICAL --ignore-unfixed
+      --scanners vuln --timeout 10m "$WORKER_IMAGE:$IMAGE_TAG"
+  variables:
+    IMAGE_TAG: latest
+  allow_failure: false
+
+update-manifest:
+  stage: manifest
+  image: alpine:3.20
+  needs: ["trivy-scan"]
+  before_script:
+    - apk add --no-cache git sed
+    - git config user.name "ci-bot"
+    - git config user.email "ci-bot@example.local"
+    - git remote set-url origin "https://gitlab-ci-token:${CI_JOB_TOKEN}@${CI_SERVER_HOST}/${CI_PROJECT_PATH}.git"
+  script:
+    # 打 tag 发布时，把镜像 tag 固定成同一个版本号，避免多组件版本漂移
+    - |
+      if [ -n "${CI_COMMIT_TAG:-}" ]; then
+        sed -i "s|^imageTag:.*|imageTag: ${CI_COMMIT_TAG}|" "$HELM_CHART/values.yaml"
+        git add "$HELM_CHART/values.yaml"
+        git diff --cached --quiet && exit 0
+        git commit -m "chore(helm): pin image tag to ${CI_COMMIT_TAG} [skip ci]"
+        git push origin "HEAD:${CI_DEFAULT_BRANCH}"
+      else
+        echo "not a tag pipeline, skip manifest bump"
+      fi
+  rules:
+    - if: $CI_COMMIT_TAG

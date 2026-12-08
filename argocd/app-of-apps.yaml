@@ -1,0 +1,22 @@
+# app-of-apps：新增应用时只提交一个 Application，不在 Argo CD UI 里点
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: root
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://gitlab.local/devops/devops-delivery-platform.git
+    targetRevision: main
+    path: argocd
+    directory:
+      recurse: false
+      exclude: "app-of-apps.yaml"
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argocd
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true

@@ -1,0 +1,51 @@
+# 本地验证用：直接使用上游 example-voting-app 的官方镜像
+# worker 默认连接 redis:6379 与 postgres://postgres:postgres@db/postgres，
+# 所以服务名必须是 redis / db，账号必须是 postgres/postgres，否则 worker 会静默失败。
+services:
+  vote:
+    image: dockersamples/examplevotingapp_vote:latest
+    ports: ["8080:80"]
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  result:
+    image: dockersamples/examplevotingapp_result:latest
+    ports: ["8081:80"]
+    depends_on:
+      db:
+        condition: service_healthy
+
+  worker:
+    image: dockersamples/examplevotingapp_worker:latest
+    depends_on:
+      redis:
+        condition: service_healthy
+      db:
+        condition: service_healthy
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "128mb", "--maxmemory-policy", "noeviction"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: postgres
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  pg-data:

@@ -1,0 +1,43 @@
+# CI 只改这一处 tag；Argo CD 负责下发
+imageTag: latest
+imagePullPolicy: IfNotPresent
+
+vote:
+  repository: dockersamples/examplevotingapp_vote
+  replicas: 2
+  port: 80
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {cpu: 300m, memory: 192Mi}
+
+result:
+  repository: dockersamples/examplevotingapp_result
+  replicas: 2
+  port: 80
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {cpu: 300m, memory: 192Mi}
+
+worker:
+  repository: dockersamples/examplevotingapp_worker
+  replicas: 1
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {cpu: 300m, memory: 192Mi}
+
+redis:
+  image: redis:7-alpine
+  storage: 1Gi
+
+db:
+  image: postgres:16-alpine
+  auth:
+    user: postgres
+    password: postgres
+    database: postgres
+  storage: 2Gi
+
+ingress:
+  enabled: true
+  className: traefik
+  host: vote.local

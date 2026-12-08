@@ -1,0 +1,29 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker
+  labels:
+    app.kubernetes.io/name: worker
+    {{- include "voting.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.worker.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: worker
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: worker
+    spec:
+      securityContext:
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: worker
+          image: {{ include "voting.image" (dict "repository" .Values.worker.repository "tag" .Values.imageTag) | quote }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          resources: {{- toYaml .Values.worker.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: ["ALL"]}
+          # worker 没有监听端口，也没有健康端点：只能靠日志与消费速率判断
+          # （Prometheus 侧用 votes 表增长率间接监控，见 observability-platform）

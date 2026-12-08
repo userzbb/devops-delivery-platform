@@ -1,0 +1,189 @@
+---
+# 目标：3 台空 Ubuntu Server 22.04/24.04 → 1 台 K3s server + 1 台 agent + 1 台构建机
+# 幂等点：安装类任务全部带 creates/stat 判断；sysctl、hosts 用模板覆盖；重复执行 changed 应为 0（首次除外）。
+- name: 基础环境与主机名
+  hosts: k3s_cluster:builders
+  become: true
+  gather_facts: true
+  tasks:
+    - name: 设置主机名
+      ansible.builtin.hostname:
+        name: "{{ inventory_hostname }}"
+
+    - name: 安装基础包
+      ansible.builtin.apt:
+        name:
+          - curl
+          - ca-certificates
+          - jq
+          - conntrack
+          - socat
+          - ipset
+          - nfs-common
+          - open-iscsi
+          - htop
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: 关闭 swap（运行时）
+      ansible.builtin.command: swapoff -a
+      changed_when: false
+      failed_when: false
+
+    - name: 从 /etc/fstab 注释 swap
+      ansible.builtin.replace:
+        path: /etc/fstab
+        regexp: '^([^#].*\sswap\s.*)$'
+        replace: '# \1'
+
+    - name: 持久化内核模块
+      ansible.builtin.copy:
+        dest: /etc/modules-load.d/k3s.conf
+        mode: "0644"
+        content: |
+          overlay
+          br_netfilter
+
+    - name: 立即加载内核模块
+      ansible.builtin.command: "modprobe {{ item }}"
+      loop:
+        - overlay
+        - br_netfilter
+      changed_when: false
+
+    - name: 配置 K3s 所需 sysctl
+      ansible.builtin.copy:
+        dest: /etc/sysctl.d/99-k3s.conf
+        mode: "0644"
+        content: |
+          net.bridge.bridge-nf-call-iptables  = 1
+          net.bridge.bridge-nf-call-ip6tables = 1
+          net.ipv4.ip_forward                 = 1
+          fs.inotify.max_user_instances       = 8192
+      notify: reload sysctl
+
+    - name: 写入集群 hosts 解析
+      ansible.builtin.blockinfile:
+        path: /etc/hosts
+        marker: "# {mark} ANSIBLE MANAGED devops-lab"
+        block: |
+          {% for host in groups['k3s_cluster'] + groups['builders'] | default([]) %}
+          {{ hostvars[host].node_ip }} {{ host }}
+          {% endfor %}
+
+  handlers:
+    - name: reload sysctl
+      ansible.builtin.command: sysctl --system
+      changed_when: true
+
+- name: 构建机安装 Docker（GitLab Runner 的 executor）
+  hosts: builders
+  become: true
+  tasks:
+    - name: 安装 docker.io
+      ansible.builtin.apt:
+        name:
+          - docker.io
+        state: present
+        update_cache: true
+
+    - name: 将当前用户加入 docker 组
+      ansible.builtin.user:
+        name: "{{ ansible_user }}"
+        groups: docker
+        append: true
+
+    - name: 启动并设置开机自启
+      ansible.builtin.systemd:
+        name: docker
+        state: started
+        enabled: true
+
+- name: 部署 K3s server
+  hosts: k3s_master
+  become: true
+  tasks:
+    - name: 检查 k3s 是否已安装
+      ansible.builtin.stat:
+        path: /usr/local/bin/k3s
+      register: k3s_bin
+
+    - name: 执行安装脚本（仅首次）
+      ansible.builtin.shell: |
+        set -euo pipefail
+        curl -sfL https://get.k3s.io | \
+          INSTALL_K3S_VERSION="{{ k3s_version }}" \
+          INSTALL_K3S_EXEC="server \
+            --write-kubeconfig-mode=644 \
+            --node-ip={{ node_ip }} \
+            --advertise-address={{ node_ip }} \
+            --tls-san={{ node_ip }} \
+            --kubelet-arg=system-reserved=memory=512Mi,cpu=200m \
+            --kubelet-arg=kube-reserved=memory=512Mi,cpu=200m" sh -
+      args:
+        creates: /usr/local/bin/k3s
+      when: not k3s_bin.stat.exists
+
+    - name: 等待 node-token 生成
+      ansible.builtin.wait_for:
+        path: /var/lib/rancher/k3s/server/node-token
+        timeout: 180
+
+    - name: 读取 node-token
+      ansible.builtin.slurp:
+        src: /var/lib/rancher/k3s/server/node-token
+      register: token_raw
+
+    - name: 记录 token 供 agent 使用
+      ansible.builtin.set_fact:
+        k3s_token: "{{ token_raw.content | b64decode | trim }}"
+
+    - name: 等待 API Server 就绪
+      ansible.builtin.uri:
+        url: "https://127.0.0.1:6443/readyz"
+        validate_certs: false
+        status_code: 200
+      register: readyz
+      until: readyz.status == 200
+      retries: 30
+      delay: 5
+
+    - name: 拉取 kubeconfig 到控制机
+      ansible.builtin.fetch:
+        src: /etc/rancher/k3s/k3s.yaml
+        dest: "{{ playbook_dir }}/../kubeconfig"
+        flat: true
+
+- name: 修正本地 kubeconfig 的 server 地址
+  hosts: localhost
+  connection: local
+  become: false
+  gather_facts: false
+  tasks:
+    - name: 将 127.0.0.1 改为 master 的 node_ip
+      ansible.builtin.replace:
+        path: "{{ playbook_dir }}/../kubeconfig"
+        regexp: 'https://127\.0\.0\.1:6443'
+        replace: "https://{{ hostvars[groups['k3s_master'][0]].node_ip }}:6443"
+
+- name: 部署 K3s agent
+  hosts: k3s_workers
+  become: true
+  tasks:
+    - name: 检查 k3s 是否已安装
+      ansible.builtin.stat:
+        path: /usr/local/bin/k3s
+      register: k3s_bin
+
+    - name: 加入集群（仅首次）
+      ansible.builtin.shell: |
+        set -euo pipefail
+        curl -sfL https://get.k3s.io | \
+          INSTALL_K3S_VERSION="{{ k3s_version }}" \
+          K3S_URL="https://{{ hostvars[groups['k3s_master'][0]].node_ip }}:{{ k3s_api_port }}" \
+          K3S_TOKEN="{{ hostvars[groups['k3s_master'][0]].k3s_token }}" \
+          INSTALL_K3S_EXEC="agent --node-ip={{ node_ip }}" sh -
+      args:
+        creates: /usr/local/bin/k3s
+      when: not k3s_bin.stat.exists

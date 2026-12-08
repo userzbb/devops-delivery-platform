@@ -1,0 +1,30 @@
+# Go
+/bin/
+/app-go/order-api
+*.test
+*.out
+vendor/
+
+# 本地环境
+.env
+.env.*
+!.env.example
+docker-compose.override.yml
+
+# 构建产物
+*.tgz
+*.tar
+dist/
+
+# Ansible / 集群
+ansible/*.retry
+ansible/.cache/
+kubeconfig
+*.kubeconfig
+
+# 编辑器与系统
+.idea/
+.vscode/
+.DS_Store
+*.swp
+docs/
