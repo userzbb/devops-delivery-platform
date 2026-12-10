@@ -1,0 +1,107 @@
+---
+# 方案 C：让 Ansible 自己完成 SSH 破冰，之后只走公钥。
+#
+#   首次（唯一一次用密码）：
+#     make bootstrap
+#     ansible-playbook -i ansible/inventory/homelab.ini ansible/bootstrap.yml -e ansible_password='<root 密码>' 
+#
+# 三段式，全部幂等：
+#   1. 所有节点：建 automation 用户 ubuntu + NOPASSWD sudo
+#   2. 被管理节点：root 与 ubuntu 的 authorized_keys 只保留控制节点公钥
+#   3. 强制公钥重连验证通过后，关闭密码认证并重启 sshd
+- name: 破冰 · 建用户与免密 sudo
+  hosts: all
+  become: true
+  gather_facts: false
+  vars:
+    ansible_user: root
+    bootstrap_user: ubuntu
+  tasks:
+    - name: 目标机缺少 python3 时先补上（此阶段只能用 raw）
+      ansible.builtin.raw: |
+        command -v python3 >/dev/null 2>&1 || { apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3; }
+      changed_when: false
+      when: ansible_connection | default('ssh') != 'local'
+
+    - name: 收集 facts
+      ansible.builtin.setup:
+
+    - name: 创建 automation 用户（无密码，仅密钥）
+      ansible.builtin.user:
+        name: "{{ bootstrap_user }}"
+        shell: /bin/bash
+        create_home: true
+        state: present
+
+    - name: 授免密 sudo
+      ansible.builtin.copy:
+        dest: "/etc/sudoers.d/90-{{ bootstrap_user }}"
+        content: "{{ bootstrap_user }} ALL=(ALL) NOPASSWD:ALL\n"
+        owner: root
+        group: root
+        mode: "0440"
+        validate: /usr/sbin/visudo -cf %s
+
+- name: 被管理节点只保留控制节点公钥
+  hosts: k3s_cluster
+  gather_facts: false
+  vars:
+    ansible_user: root
+    bootstrap_user: ubuntu
+  tasks:
+    - name: 读取控制节点公钥
+      ansible.builtin.set_fact:
+        control_pubkey: "{{ lookup('file', (ansible_ssh_private_key_file | expanduser) ~ '.pub') }}"
+
+    - name: Root 的 authorized_keys（exclusive：删掉其他公钥）
+      ansible.posix.authorized_key:
+        user: root
+        key: "{{ control_pubkey }}"
+        state: present
+        exclusive: true
+
+    - name: Automation 用户的 authorized_keys（exclusive：删掉其他公钥）
+      ansible.posix.authorized_key:
+        user: "{{ bootstrap_user }}"
+        key: "{{ control_pubkey }}"
+        state: present
+        exclusive: true
+
+# 这里的连接参数强制只用公钥：如果第 2 段没生效，本段会直接连不上，
+# 也就不会执行到关闭密码认证那一步 —— 避免把自己锁在门外。
+- name: 仅用公钥重连，验证后关闭密码认证
+  hosts: k3s_cluster
+  become: true
+  gather_facts: false
+  vars:
+    ansible_user: ubuntu
+    ansible_ssh_common_args: >-
+      -o StrictHostKeyChecking=accept-new
+      -o PreferredAuthentications=publickey
+      -o PasswordAuthentication=no
+  tasks:
+    - name: 写入 sshd 加固配置（10- 排在 50-cloud-init 之前，按首个取值生效）
+      ansible.builtin.copy:
+        dest: /etc/ssh/sshd_config.d/10-ansible-hardening.conf
+        content: |
+          # managed by ansible/bootstrap.yml
+          PubkeyAuthentication yes
+          PasswordAuthentication no
+          KbdInteractiveAuthentication no
+          PermitRootLogin prohibit-password
+          AuthenticationMethods publickey
+        owner: root
+        group: root
+        mode: "0644"
+        validate: /usr/sbin/sshd -t -f %s
+      notify: Restart ssh
+
+    - name: 校验合并后的完整 sshd 配置
+      ansible.builtin.command: /usr/sbin/sshd -t
+      changed_when: false
+
+  handlers:
+    - name: Restart ssh
+      ansible.builtin.service:
+        name: ssh
+        state: restarted

@@ -1,0 +1,87 @@
+---
+# 方案 D 的落地：被管理节点只信任一张 CA 公钥，不再维护每个用户的 authorized_keys。
+#
+# 控制节点（CA 管理员机器）上先生成，私钥离线/权限 600：
+#   sudo mkdir -p /etc/ssh/ca && sudo chmod 700 /etc/ssh/ca
+#   sudo ssh-keygen -t ed25519 -f /etc/ssh/ca/user_ca -C "SSH User CA" -N ''
+#
+# 之后：
+#   make ssh-ca                      # 本 playbook
+#   签发：ssh-keygen -s /etc/ssh/ca/user_ca -I alice-20261210 -n svc-ansible -V +8h alice.pub
+#   吊销：ssh-keygen -k -f /etc/ssh/ca/revoked_keys -u alice-cert.pub
+#         再跑一次 make ssh-ca 把 KRL 推到所有节点
+- name: 部署 SSH User CA 信任
+  hosts: k3s_cluster
+  become: true
+  vars:
+    ssh_ca_pubkey: /etc/ssh/ca/user_ca.pub
+    ssh_ca_dir: /etc/ssh/ca
+    ssh_ca_krl: /etc/ssh/ca/revoked_keys
+  tasks:
+    - name: 确认控制节点上 CA 公钥存在
+      ansible.builtin.stat:
+        path: "{{ ssh_ca_pubkey }}"
+      delegate_to: localhost
+      register: ca_pub
+
+    - name: 缺少 CA 公钥时终止
+      ansible.builtin.assert:
+        that: ca_pub.stat.exists
+        fail_msg: "先生成 CA：ssh-keygen -t ed25519 -f {{ ssh_ca_pubkey }} -C 'SSH User CA' -N ''"
+        quiet: true
+
+    - name: 确认控制节点上 KRL 是否存在
+      ansible.builtin.stat:
+        path: "{{ ssh_ca_krl }}"
+      delegate_to: localhost
+      register: ca_krl
+
+    - name: 创建 CA 目录
+      ansible.builtin.file:
+        path: "{{ ssh_ca_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: 分发 CA 公钥
+      ansible.builtin.copy:
+        src: "{{ ssh_ca_pubkey }}"
+        dest: "{{ ssh_ca_dir }}/user_ca.pub"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: 分发 KRL（存在才发）
+      ansible.builtin.copy:
+        src: "{{ ssh_ca_krl }}"
+        dest: "{{ ssh_ca_dir }}/revoked_keys"
+        owner: root
+        group: root
+        mode: "0644"
+      when: ca_krl.stat.exists
+
+    - name: 配置 sshd 信任 CA（有 KRL 才启用吊销检查）
+      ansible.builtin.copy:
+        dest: /etc/ssh/sshd_config.d/20-ssh-ca.conf
+        content: |
+          # managed by ansible/ssh-ca.yml
+          TrustedUserCAKeys {{ ssh_ca_dir }}/user_ca.pub
+          {% if ca_krl.stat.exists %}
+          RevokedKeys {{ ssh_ca_dir }}/revoked_keys
+          {% endif %}
+        owner: root
+        group: root
+        mode: "0644"
+        validate: /usr/sbin/sshd -t -f %s
+      notify: Restart ssh
+
+    - name: 校验合并后的完整 sshd 配置
+      ansible.builtin.command: /usr/sbin/sshd -t
+      changed_when: false
+
+  handlers:
+    - name: Restart ssh
+      ansible.builtin.service:
+        name: ssh
+        state: restarted

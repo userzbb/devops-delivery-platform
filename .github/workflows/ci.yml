@@ -1,0 +1,68 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write   # tag 流水线回写 values.yaml
+  packages: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.16.2
+      - name: helm lint
+        run: helm lint helm/voting-app
+      - name: render
+        run: |
+          helm template voting helm/voting-app --set imageTag="${GITHUB_SHA::7}" > /tmp/rendered.yaml
+          test "$(grep -c '^kind:' /tmp/rendered.yaml)" -ge 10
+
+  scan:
+    runs-on: ubuntu-latest
+    needs: lint
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [examplevotingapp_vote, examplevotingapp_result, examplevotingapp_worker]
+    steps:
+      - name: trivy ${{ matrix.image }}
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: dockersamples/${{ matrix.image }}:latest
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+          vuln-type: os,library
+
+  # 只有打 tag 才回写；push 到 main 不会产生提交
+  pin-tag:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    needs: [lint, scan]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          token: ${{ secrets.GITHUB_TOKEN }}
+      - name: pin imageTag
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          sed -i "s|^imageTag:.*|imageTag: ${tag}|" helm/voting-app/values.yaml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add helm/voting-app/values.yaml
+          if git diff --cached --quiet; then
+            echo "imageTag already ${tag}"
+            exit 0
+          fi
+          git commit -m "chore(helm): pin image tag to ${tag} [skip ci]"
+          git push origin HEAD:main

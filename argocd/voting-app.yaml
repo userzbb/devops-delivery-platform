@@ -8,7 +8,7 @@ metadata:
 spec:
   project: default
   source:
-    repoURL: https://gitlab.local/devops/devops-delivery-platform.git
+    repoURL: https://github.com/userzbb/devops-delivery-platform.git
     targetRevision: main
     path: helm/voting-app
     helm:

@@ -1,5 +1,5 @@
 ---
-# 目标：3 台空 Ubuntu Server 22.04/24.04 → 1 台 K3s server + 1 台 agent + 1 台构建机
+# 目标：3 台 Ubuntu Server 26.04（192.168.159.130-132）→ 1 台 K3s server + 1 台 agent + 1 台构建机
 # 幂等点：安装类任务全部带 creates/stat 判断；sysctl、hosts 用模板覆盖；重复执行 changed 应为 0（首次除外）。
 - name: 基础环境与主机名
   hosts: k3s_cluster:builders
@@ -25,6 +25,10 @@
         state: present
         update_cache: true
         cache_valid_time: 3600
+
+    - name: 启用 NTP 时间同步（证书与 K3s TLS 依赖）
+      ansible.builtin.command: timedatectl set-ntp true
+      changed_when: false
 
     - name: 关闭 swap（运行时）
       ansible.builtin.command: swapoff -a
@@ -139,21 +143,21 @@
       ansible.builtin.set_fact:
         k3s_token: "{{ token_raw.content | b64decode | trim }}"
 
+    # /readyz 走匿名请求会 401；用 k3s 自带的管理员 kubeconfig 才可靠
     - name: 等待 API Server 就绪
-      ansible.builtin.uri:
-        url: "https://127.0.0.1:6443/readyz"
-        validate_certs: false
-        status_code: 200
+      ansible.builtin.command: /usr/local/bin/k3s kubectl get --raw=/readyz
       register: readyz
-      until: readyz.status == 200
+      until: readyz.rc == 0
       retries: 30
       delay: 5
+      changed_when: false
 
     - name: 拉取 kubeconfig 到控制机
       ansible.builtin.fetch:
         src: /etc/rancher/k3s/k3s.yaml
         dest: "{{ playbook_dir }}/../kubeconfig"
         flat: true
+      changed_when: false
 
 - name: 修正本地 kubeconfig 的 server 地址
   hosts: localhost
@@ -166,6 +170,7 @@
         path: "{{ playbook_dir }}/../kubeconfig"
         regexp: 'https://127\.0\.0\.1:6443'
         replace: "https://{{ hostvars[groups['k3s_master'][0]].node_ip }}:6443"
+      changed_when: false
 
 - name: 部署 K3s agent
   hosts: k3s_workers

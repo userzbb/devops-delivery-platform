@@ -1,0 +1,11 @@
+---
+# 所有环境共用。环境差异只放 ansible/inventory/<env>.ini，
+# 生产覆盖放 ansible/inventory/prod.ini（同名的 [all:vars] 会覆盖这里）。
+ansible_user: ubuntu
+ansible_ssh_private_key_file: ~/.ssh/devops_lab
+ansible_python_interpreter: /usr/bin/python3
+ansible_ssh_common_args: "-o StrictHostKeyChecking=accept-new"
+
+# 固定版本，避免“昨天能装今天不能装”
+k3s_version: v1.37.3+k3s1
+k3s_api_port: 6443
