@@ -8,11 +8,10 @@
 
 | 节点 | 内存 | vCPU | 磁盘 | 角色 | 常驻占用（实测口径） |
 | --- | --- | --- | --- | --- | --- |
-| 宿主机 | 12G 预留 | — | — | 浏览器、终端、编辑器 | 4–6G |
-| VM1 `ops-01` | 12G | 4 | 60G | GitLab、Runner、Ansible | GitLab ≈3G，Runner 构建时峰值 ≈2G |
-| VM2 `k3s-master` | 8G | 2 | 40G | K3s server、Argo CD、Flux | K3s ≈1.2G，Argo CD ≈0.6G |
-| VM3 `k3s-worker` | 8G | 2 | 40G | 业务 Pod、Prometheus 栈 | 业务 <1G，监控栈 ≈1.5G |
-| 合计 | 28G | 8 | 140G | 留 12G 给宿主机抖动 | — |
+| VM1 `ops-01` | 11G | 8 | 58G | Ansible、GitHub 推送、kubectl、镜像构建 | 未装 GitLab |
+| VM2 `k3s-master` | 7G | 4 | 28G | K3s server、Argo CD、Flux、监控栈 | K3s + 监控约 2G |
+| VM3 `k3s-worker` | 7G | 4 | 28G | 业务 Pod | 约 1.3G |
+| 合计 | 25G | 16 | 114G | 实测值，非最初规划 | — |
 
 规则：
 - **不要给 VM 开 2G 以上 swap**：K3s 要求节点 swap 关闭，宿主机 swap 留着即可。
@@ -93,11 +92,14 @@ make ping         # 期望三台都是 pong
 ## 4. 一键初始化与 K3s
 
 ```bash
-ansible-playbook -i ansible/inventory/homelab.ini ansible/init-cluster.yml
+make deploy        # 等价于 ansible-playbook -i ansible/inventory/homelab.ini ansible/init-cluster.yml
 ```
 
 Playbook 做四件事：主机名与 hosts、swap 与 sysctl、构建机 Docker、K3s server + agent。
 首次执行在 VM1 装 docker，约 2–3 分钟；K3s 安装受网络影响，失败直接重跑即可（`creates` 已保证幂等）。
+实测：K3s **v1.37.3+k3s1**，两节点 Ready；第二次执行三台 `changed=0`。
+
+> 旧版用匿名请求 `https://127.0.0.1:6443/readyz`，会返回 401；现改为 `k3s kubectl get --raw=/readyz`。
 
 验证：
 
@@ -111,7 +113,10 @@ KUBECONFIG=./kubeconfig kubectl get pods -A
 
 ---
 
-## 5. GitLab 与 Runner（VM1）
+## 5. GitLab 与 Runner（VM1）— 当前未执行
+
+> 本 lab 没有 GitLab 实例，CI 已改为 **GitHub Actions**（`.github/workflows/ci.yml`）。
+> 下面保留 GitLab 方案作为对照；两者阶段划分一致：lint → scan → manifest。
 
 GitLab（内存 12G 够用，但要把并发调小）：
 
@@ -157,44 +162,33 @@ sudo gitlab-runner register \
 
 ---
 
-## 6. Argo CD（VM2）
+## 6. Argo CD（VM2）— 已执行
 
 ```bash
-kubectl create namespace argocd
-kubectl apply -n argocd -f https://raw.githubusercontent.com/argoproj/argo-cd/stable/manifests/install.yaml
-kubectl -n argocd rollout status deploy/argocd-server --timeout=300s
-kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d
-kubectl -n argocd port-forward svc/argocd-server 8081:443 --address 0.0.0.0 &
+make argocd-install   # namespace + server-side apply 安装官方 install.yaml
+make argocd           # 注册 root Application（repoURL 指向 GitHub 公开仓库）
+kubectl -n argocd get applications
 ```
 
-把 `argocd/voting-app.yaml` 里的 `repoURL` 改成你的 GitLab 地址，先在 GitLab 建一个 Deploy Token（只读仓库），再：
+实测：`root` 与 `voting-app` 均 `Synced / Healthy`；vote/result 各 2 副本，db/redis/worker 各 1。
+入口是 `vote.local` 与 `result.local`（Traefik 80），不是 `/results` 路径——result 镜像只处理 `/`。
 
-```bash
-kubectl -n argocd create secret generic gitlab-repo \
-  --from-literal=type=git \
-  --from-literal=url=http://192.168.159.130/devops/devops-delivery-platform.git \
-  --from-literal=username=<deploy-token-user> \
-  --from-literal=password=<deploy-token>
-kubectl label secret gitlab-repo -n argocd argocd.argoproj.io/secret-type=repository
-kubectl apply -f argocd/app-of-apps.yaml
-```
+> 为什么必须 `--server-side`：Argo 的 CRD 注解超过 256KB，client-side apply 会报 `metadata.annotations: Too long`。
+> 如果改用 GitLab 私有仓库，再按旧方式建 `repo-devops` Secret 并设置 `secretRef`。
 
 ---
 
-## 7. Flux（VM2，管理监控栈）
+## 7. Flux（VM2，管理监控栈）— 已执行
+
+本 lab 用官方 Dev install（不把 Flux 清单写回 Git；生产用 `flux bootstrap`）：
 
 ```bash
-curl -s https://fluxcd.io/install.sh | sudo bash
-flux install
-flux check
+kubectl apply -f https://github.com/fluxcd/flux2/releases/latest/download/install.yaml
+kubectl -n flux-system wait --for=condition=available deploy --all --timeout=300s
 ```
 
-监控栈不手写 `helm install`，而是交给 Flux 的 `HelmRelease`（见 `observability-platform/clusters/lab/`）：
-
-```bash
-kubectl apply -f observability-platform/clusters/lab/
-flux get helmreleases -A -w
-```
+监控栈交给 Flux 的 `HelmRelease`（`observability-platform/clusters/lab/`），chart 版本 **94.7.1**；
+`GitRepository` 直接指向 GitHub 公开仓库，生产换成私有仓库时加 `secretRef`。实测 19/19 targets UP。
 
 Argo CD 管应用、Flux 管基础设施，两者都监听 Git，但**不要**让它们管理同一批资源，否则会出现互相覆盖。
 
@@ -308,13 +302,15 @@ kubeProxy: {enabled: false}
 
 ## 10. 交付验收清单
 
-- [ ] `kubectl get nodes` 两节点 Ready，`kubectl top nodes` 有数据
-- [ ] `docker compose up` 与 K8s 两种方式都能投票并看到结果
-- [ ] 一次 `git push` 触发 CI，Trivy 无 HIGH/CRITICAL，`values.yaml` 的 `imageTag` 自动更新
-- [ ] Argo CD 自动同步，手动 `kubectl scale` 后 3 分钟内被拉回
-- [ ] Grafana 能看到投票 QPS 与节点磁盘水位
-- [ ] 手动删除 result Pod，`auto-heal.sh` 或 Deployment 自愈后 `/results` 恢复正常
-- [ ] 截图：GitLab 流水线、Argo CD 树、Grafana 面板、告警卡片
+- [x] `kubectl get nodes` 两节点 Ready，`kubectl top nodes` 有数据
+- [x] K8s 方式能投票并看到结果（`vote.local` / `result.local`，DB `a=4 b=2`）
+- [ ] `docker compose up` 未在控制节点跑过（本 lab 直接跑集群）
+- [x] `git push` 触发 CI；lint 通过；**Trivy 门禁失败**（上游镜像有 CRITICAL CVE，属预期）
+- [ ] tag 回写 `imageTag` 未触发（需要打 `v*` tag，且 scan 先通过）
+- [x] Argo CD 自动同步，`scale --replicas=0` 后 **10 秒**恢复 2/2
+- [~] Grafana 已有节点/告警数据；投票 QPS 面板未做
+- [x] 手动删 Pod 后 Deployment 自愈；`auto-heal.sh` 的成功/回滚路径已在观测项目验证
+- [ ] 截图：GitHub Actions、Argo CD 树、Grafana 面板、告警卡片
 
 ---
 
@@ -329,5 +325,11 @@ kubeProxy: {enabled: false}
 | 集群 | `kubectl get nodes` | `k3s-master` / `k3s-worker` 均 Ready，v1.37.3+k3s1 |
 | 系统 Pod | `kubectl get pods -A` | 9 个（观测栈安装前） |
 | SSH CA 迁移 | `ansible/ssh-ca.yml` + 临时 CA | 证书登录成功；KRL 后同一证书被拒；测试后已回滚 |
+| Argo CD | `kubectl -n argocd get applications` | `root` / `voting-app` 均 `Synced, Healthy` |
+| 投票应用 | `kubectl -n voting get pods` | 7 个 Pod 全 Running（vote/result 各 2） |
+| 页面与数据 | `curl -H Host:...` + psql | vote/result 均 200；`votes` 表 `a=4, b=2` |
+| 漂移收敛 | `scale deploy vote --replicas=0` | 10 秒恢复 2/2 |
+| GitHub Actions | Actions 页面 | lint 成功；scan 因 CRITICAL CVE 失败（门禁生效） |
+| 实测修复 | — | Argo CRD 用 server-side apply；节点镜像用 `ctr import`；Postgres 绕过 gosu；Ingress 拆两个域名 |
 
 > 控制节点 `.130` 用 `ansible_connection=local`；`.131/.132` 只保留控制节点公钥。
