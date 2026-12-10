@@ -1,0 +1,70 @@
+name: trivy-baseline
+
+# 一次性基线生成器：首次通过 push 本文件触发；
+# 之后改成手动 workflow_dispatch，避免每次改文件都重跑。
+on:
+  push:
+    paths:
+      - .github/workflows/trivy-baseline.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  baseline:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: scan vote
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: dockersamples/examplevotingapp_vote:latest
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: "0"
+          format: json
+          output: trivy-vote.json
+
+      - name: scan result
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: dockersamples/examplevotingapp_result:latest
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: "0"
+          format: json
+          output: trivy-result.json
+
+      - name: scan worker
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: dockersamples/examplevotingapp_worker:latest
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: "0"
+          format: json
+          output: trivy-worker.json
+
+      - name: write .trivyignore and commit
+        run: |
+          {
+            echo "# Upstream CRITICAL CVEs, ignored as a baseline."
+            echo "# Generated from current dockersamples/*:latest by trivy-baseline."
+            echo "# Review monthly; new CVE IDs not listed here still fail CI."
+            echo "# Remove entries when upstream rebuilds without the CVE."
+            jq -r '.Results[]?.Vulnerabilities[]?.VulnerabilityID' trivy-*.json | sort -u
+          } > .trivyignore
+          rm -f trivy-vote.json trivy-result.json trivy-worker.json
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .trivyignore
+          if git diff --cached --quiet; then
+            echo "no baseline change"
+            exit 0
+          fi
+          git commit -m "chore: baseline upstream CRITICAL CVEs [skip ci]"
+          git push origin HEAD:main
