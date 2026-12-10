@@ -67,7 +67,7 @@ make argocd         # 注册 root Application，Argo 再创建 voting-app
 | 现象 | 原因 | 修复 |
 | --- | --- | --- |
 | Argo 安装报 CRD 注解超过 256KB | client-side apply 把 last-applied 写进注解 | `kubectl apply --server-side` |
-| 节点拉不到 `dockersamples/*` | 节点 DNS 解析 `registry-1.docker.io` 失败 | 控制节点 `docker pull` 后 `k3s ctr images import` |
+| 节点拉镜像偶发 DNS 失败 | VMware NAT 的 DNS 瞬时失败；`.132` nameserver 还误写成 `233.5.5.5` | 当时用控制节点 `docker pull` + `k3s ctr images import`；已修正为 `223.5.5.5`，现节点可直连（HTTP 401 是正常的未认证响应） |
 | Postgres 容器 Running 但永远不 Ready | 官方镜像的 `gosu` 在 Ubuntu 26.04 上卡在 PID 1 | 直接用 uid 70 运行，`initdb` + `exec postgres` |
 | worker 连库报 `no pg_hba.conf entry` | `initdb` 只给 loopback 建规则 | 启动时追加 `host all all 0.0.0.0/0 trust`（仅 lab） |
 | `/results` 404 | result 镜像只处理 `/` | 拆成 `vote.local` 与 `result.local` |
