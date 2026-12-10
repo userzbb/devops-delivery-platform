@@ -24,8 +24,12 @@ spec:
       labels:
         app.kubernetes.io/name: db
     spec:
+      # 本 lab 的 Ubuntu 26.04 上官方镜像的 gosu 会卡住（PID 1 不 fork），
+      # 直接以 postgres uid 运行，entrypoint 会跳过 gosu 并正常 initdb。
       securityContext:
-        fsGroup: 999
+        runAsUser: 70
+        runAsGroup: 70
+        fsGroup: 70
       containers:
         - name: postgres
           image: {{ .Values.db.image }}
