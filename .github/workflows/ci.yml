@@ -35,7 +35,7 @@ jobs:
         image: [examplevotingapp_vote, examplevotingapp_result, examplevotingapp_worker]
     steps:
       - name: trivy ${{ matrix.image }}
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: dockersamples/${{ matrix.image }}:latest
           severity: CRITICAL
