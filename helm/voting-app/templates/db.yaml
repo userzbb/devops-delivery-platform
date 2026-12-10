@@ -35,6 +35,15 @@ spec:
           image: {{ .Values.db.image }}
           ports:
             - {name: pg, containerPort: 5432}
+          # 官方 entrypoint 的 gosu/pg_ctl 在本 lab 的 Ubuntu 26.04 上会卡住或无法停止临时实例；
+          # 直接 initdb + exec postgres，跳过 entrypoint。--auth=trust 仅限 lab。
+          command: ["sh", "-c"]
+          args:
+            - |
+              if [ ! -f "$PGDATA/PG_VERSION" ]; then
+                initdb -D "$PGDATA" -U postgres --auth=trust
+              fi
+              exec postgres -D "$PGDATA"
           env:
             - {name: POSTGRES_USER, value: {{ .Values.db.auth.user | quote }}}
             - {name: POSTGRES_DB, value: {{ .Values.db.auth.database | quote }}}

@@ -41,3 +41,4 @@ ingress:
   enabled: true
   className: traefik
   host: vote.local
+  resultHost: result.local

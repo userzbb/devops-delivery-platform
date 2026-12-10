@@ -9,16 +9,19 @@ spec:
     - host: {{ .Values.ingress.host }}
       http:
         paths:
-          - path: /results
-            pathType: Prefix
-            backend:
-              service:
-                name: result
-                port: {number: 80}
           - path: /
             pathType: Prefix
             backend:
               service:
                 name: vote
+                port: {number: 80}
+    - host: {{ .Values.ingress.resultHost }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: result
                 port: {number: 80}
 {{- end }}
