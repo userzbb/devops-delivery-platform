@@ -41,8 +41,11 @@ spec:
           args:
             - |
               if [ ! -f "$PGDATA/PG_VERSION" ]; then
-                initdb -D "$PGDATA" -U postgres --auth=trust
+                initdb -D "$PGDATA" -U postgres --auth-local=trust --auth-host=trust
               fi
+              # initdb 默认只给 loopback 建 host 规则；K8s Pod 网段需要显式放行
+              grep -q '^host all all 0.0.0.0/0 trust' "$PGDATA/pg_hba.conf" || \
+                echo 'host all all 0.0.0.0/0 trust' >> "$PGDATA/pg_hba.conf"
               exec postgres -D "$PGDATA"
           env:
             - {name: POSTGRES_USER, value: {{ .Values.db.auth.user | quote }}}
