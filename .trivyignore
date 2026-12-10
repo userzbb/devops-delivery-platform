@@ -1,0 +1,16 @@
+# Upstream CRITICAL CVEs, ignored as a baseline.
+# Generated from current dockersamples/*:latest by trivy-baseline.
+# Review monthly; new CVE IDs not listed here still fail CI.
+# Remove entries when upstream rebuilds without the CVE.
+CVE-2021-24112
+CVE-2024-37371
+CVE-2026-111497
+CVE-2026-13221
+CVE-2026-137199
+CVE-2026-31789
+CVE-2026-33845
+CVE-2026-42010
+CVE-2026-42496
+CVE-2026-59873
+CVE-2026-8376
+CVE-2026-90711
