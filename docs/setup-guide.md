@@ -305,7 +305,7 @@ kubeProxy: {enabled: false}
 - [x] `kubectl get nodes` 两节点 Ready，`kubectl top nodes` 有数据
 - [x] K8s 方式能投票并看到结果（`vote.local` / `result.local`，DB `a=4 b=2`）
 - [ ] `docker compose up` 未在控制节点跑过（本 lab 直接跑集群）
-- [x] `git push` 触发 CI；lint 通过；**Trivy 门禁失败**（上游镜像有 CRITICAL CVE，属预期）
+- [x] `git push` 触发 CI；lint 通过；**Trivy 基线通过**（12 个上游 CRITICAL 已登记，新增 CVE 仍失败）
 - [ ] tag 回写 `imageTag` 未触发（需要打 `v*` tag，且 scan 先通过）
 - [x] Argo CD 自动同步，`scale --replicas=0` 后 **10 秒**恢复 2/2
 - [~] Grafana 已有节点/告警数据；投票 QPS 面板未做
@@ -329,7 +329,7 @@ kubeProxy: {enabled: false}
 | 投票应用 | `kubectl -n voting get pods` | 7 个 Pod 全 Running（vote/result 各 2） |
 | 页面与数据 | `curl -H Host:...` + psql | vote/result 均 200；`votes` 表 `a=4, b=2` |
 | 漂移收敛 | `scale deploy vote --replicas=0` | 10 秒恢复 2/2 |
-| GitHub Actions | Actions 页面 | lint 成功；scan 因 CRITICAL CVE 失败（门禁生效） |
+| GitHub Actions | Actions 页面 | lint 成功；scan 对 `.trivyignore` 基线通过；新 CVE 会失败 |
 | 实测修复 | — | Argo CRD 用 server-side apply；节点镜像用 `ctr import`；Postgres 绕过 gosu；Ingress 拆两个域名 |
 
 > 控制节点 `.130` 用 `ansible_connection=local`；`.131/.132` 只保留控制节点公钥。

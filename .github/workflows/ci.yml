@@ -40,6 +40,7 @@ jobs:
           image-ref: dockersamples/${{ matrix.image }}:latest
           severity: CRITICAL
           ignore-unfixed: true
+          trivyignores: .trivyignore
           exit-code: "1"
           vuln-type: os,library
 

@@ -1,11 +1,8 @@
 name: trivy-baseline
 
-# 一次性基线生成器：首次通过 push 本文件触发；
-# 之后改成手动 workflow_dispatch，避免每次改文件都重跑。
+# 手动基线生成器：Actions → trivy-baseline → Run workflow。
+# 上游镜像变化或需要重建基线时运行；它会提交 .trivyignore。
 on:
-  push:
-    paths:
-      - .github/workflows/trivy-baseline.yml
   workflow_dispatch:
 
 permissions:

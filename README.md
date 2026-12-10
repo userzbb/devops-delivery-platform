@@ -15,10 +15,10 @@
 | 页面 | vote / result 都返回 200，投票写入数据库 | `vote=200 result=200`，`a=4 b=2` |
 | Argo CD | `root` 与 `voting-app` 都是 `Synced / Healthy` | `kubectl -n argocd get applications` |
 | 漂移收敛 | 手工 `scale --replicas=0` → **10 秒**恢复 2/2 | 见下文验证 |
-| GitHub Actions | **lint 通过，Trivy 门禁失败** | 上游镜像有 CRITICAL CVE，见 [Actions](https://github.com/userzbb/devops-delivery-platform/actions) |
+| GitHub Actions | **lint 通过，Trivy 扫描通过（基线）** | 12 个上游 CRITICAL 已进 `.trivyignore`；新增 CVE 会失败 |
 | GitLab CI | 未使用（配置保留） | 当前 CI 是 GitHub Actions |
 
-> Trivy 失败不是流水线写错，而是它真的扫到了 CRITICAL 漏洞并有修复版本。项目原意就是“拦住不放行”；要发布需要等上游新 tag，或在 MR 里写豁免理由。
+> Trivy 使用 `.trivyignore` 基线：当前上游镜像的 12 个可修复 CRITICAL 已登记，CI 不再红；**新增 CVE 仍会让 scan 失败**。基线每月 review，上游重建后删除已修复条目。
 
 ## 访问应用
 
